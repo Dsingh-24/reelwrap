@@ -1225,6 +1225,10 @@ textarea {
 
 .modal {
   width: min(100%, 440px);
+  max-height: 90vh;
+  max-height: 90dvh;
+  display: flex;
+  flex-direction: column;
   background: var(--bg-surface);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-lg);
@@ -1238,6 +1242,7 @@ textarea {
   justify-content: space-between;
   padding: 15px 18px;
   border-bottom: 1px solid var(--border-subtle);
+  flex-shrink: 0;
 }
 
 .modal-title {
@@ -1252,6 +1257,8 @@ textarea {
   display: flex;
   flex-direction: column;
   gap: 14px;
+  overflow-y: auto;
+  min-height: 0;
 }
 
 .modal-footer {
@@ -1262,6 +1269,7 @@ textarea {
   padding: 12px 18px;
   border-top: 1px solid var(--border-subtle);
   background: rgba(255, 255, 255, 0.015);
+  flex-shrink: 0;
 }
 
 /* Export Progress */
