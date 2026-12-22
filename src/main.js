@@ -19,6 +19,11 @@ import { AudioEngine } from './engine/audio.js';
 import { clampLat, computeTripStats, distanceKm, formatDuration, kmToMiles, wrapLng } from './engine/geo.js';
 import { getLegPathCoords, onRoadRouteLoaded } from './engine/tiles.js';
 import {
+  buildLegsFromParsed,
+  parseGoogleTimelineFiles,
+  parsePhotosExif,
+} from './engine/importers.js';
+import {
   ASPECT_PRESETS,
   detectSupportedFormats,
   exportCanvasVideo,
@@ -108,6 +113,7 @@ let jSelectedMode = 'plane';
 let showBulkModal = false;
 let showExportModal = false;
 let showCustomCity = false;
+let importModalState = null; // { mode: 'timeline'|'exif', parsed: null, year: '2026', minKm: 80, replace: true, previewLegs: [] }
 let exportAbort = null;
 let toastTimer = null;
 
@@ -386,6 +392,22 @@ function renderJourneyStopsTab() {
 
   inspectorBodyEl.innerHTML = `
     <div class="inspector-section">
+      <div class="section-header">
+        <h2 class="section-title">Auto-Import (100% Local)</h2>
+      </div>
+      <div class="import-strip">
+        <button type="button" class="import-btn" id="btn-import-timeline" title="Import Google Maps Timeline JSON or Takeout files">
+          ${ICONS.download}<span>Timeline JSON</span>
+        </button>
+        <button type="button" class="import-btn" id="btn-import-photos" title="Extract GPS travel path from local 2026 photos">
+          ${ICONS.image}<span>Photo GPS</span>
+        </button>
+      </div>
+    </div>
+
+    <div class="section-divider"></div>
+
+    <div class="inspector-section">
       <h2 class="section-title">Journey Presets</h2>
       <div class="chip-row">
         ${JOURNEY_PRESETS.map(
@@ -466,6 +488,32 @@ function renderJourneyStopsTab() {
       </div>
     </div>
   `;
+
+  document.getElementById('btn-import-timeline')?.addEventListener('click', () => {
+    importModalState = {
+      mode: 'timeline',
+      parsed: null,
+      loading: false,
+      year: '2026',
+      minKm: 80,
+      replace: true,
+      previewLegs: [],
+    };
+    renderModals();
+  });
+
+  document.getElementById('btn-import-photos')?.addEventListener('click', () => {
+    importModalState = {
+      mode: 'exif',
+      parsed: null,
+      loading: false,
+      year: '2026',
+      minKm: 60,
+      replace: true,
+      previewLegs: [],
+    };
+    renderModals();
+  });
 
   inspectorBodyEl.querySelectorAll('[data-jpreset]').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -1500,6 +1548,211 @@ function renderAudioTextTab() {
 
 // ── Modals (Bulk Route Paste + Export Video) ──
 function renderModals() {
+  if (importModalState) {
+    const im = importModalState;
+    const isTimeline = im.mode === 'timeline';
+    const selectedCount = im.previewLegs.filter((l) => l.included).length;
+
+    modalRoot.innerHTML = `
+      <div class="modal-backdrop" id="modal-backdrop">
+        <div class="modal modal-wide" role="dialog" aria-modal="true" aria-labelledby="imp-title">
+          <div class="modal-header">
+            <h3 class="modal-title" id="imp-title">${isTimeline ? 'Import Google Maps Timeline' : 'Import Travel Path from Photos'}</h3>
+            <button type="button" class="btn btn-ghost btn-icon-sm" id="modal-close">${ICONS.close}</button>
+          </div>
+          <div class="modal-body">
+            <p class="helper-note">100% private — parsed locally in your browser using an offline global city index. Nothing is uploaded to any server.</p>
+
+            ${
+              isTimeline
+                ? `
+              <details class="import-guide">
+                <summary>How to export your Timeline JSON (Android / iPhone)</summary>
+                <ul>
+                  <li><strong>Android:</strong> Settings → Location → Location services → Timeline → <em>Export Timeline data</em></li>
+                  <li><strong>iPhone:</strong> Google Maps → Profile → Settings → Location & Privacy → <em>Export Timeline data</em></li>
+                  <li>Legacy Google Takeout monthly <code>2026_*.json</code> files and <code>Records.json</code> are also supported.</li>
+                </ul>
+              </details>
+            `
+                : `
+              <p class="helper-note">Drop a batch of JPG, PNG, WebP, or iPhone HEIC photos from your trip. ReelWrap reads each photo's GPS coordinates & date, groups them by city, and infers flights vs. road legs.</p>
+            `
+            }
+
+            <div class="photo-dropzone" id="imp-dropzone">
+              <strong style="font-size:12.5px;">${
+                im.loading
+                  ? 'Reading files locally…'
+                  : isTimeline
+                  ? 'Click or drop Timeline JSON file(s)'
+                  : 'Click or drop trip photos'
+              }</strong>
+              <p>${
+                isTimeline
+                  ? 'Supports Timeline.json, location-history.json, or multiple Takeout files'
+                  : 'Images stay strictly on your device'
+              }</p>
+              <input type="file" id="imp-file-input" ${isTimeline ? 'accept=".json,application/json"' : 'accept="image/*,.heic,.heif"'} multiple class="hidden" />
+            </div>
+
+            ${
+              im.parsed
+                ? `
+              <span class="import-badge">${escapeHtml(im.parsed.format)}</span>
+
+              <div class="field-row">
+                <div class="field">
+                  <label class="field-label">Year Filter</label>
+                  <select class="select" id="imp-year">
+                    <option value="all" ${im.year === 'all' ? 'selected' : ''}>All years</option>
+                    ${im.parsed.years.map((y) => `<option value="${y}" ${String(im.year) === String(y) ? 'selected' : ''}>${y}</option>`).join('')}
+                  </select>
+                </div>
+                <div class="field">
+                  <label class="field-label"><span>Min Leg Distance</span><span class="field-value" id="imp-minkm-val">${im.minKm} km</span></label>
+                  <input type="range" class="range" id="imp-minkm" min="15" max="500" step="5" value="${im.minKm}" />
+                </div>
+              </div>
+
+              <div class="import-preview-list" id="imp-preview-list">
+                ${
+                  im.previewLegs.length === 0
+                    ? `<p class="helper-note" style="padding:10px 4px;">No inter-city trips matched this year & distance filter. Try lowering the minimum distance or choosing "All years".</p>`
+                    : im.previewLegs
+                        .map(
+                          (l, idx) => `
+                    <label class="import-preview-row">
+                      <input type="checkbox" data-imp-chk="${idx}" ${l.included ? 'checked' : ''} />
+                      <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
+                        <strong>${escapeHtml(l.from.city)}</strong> → <strong>${escapeHtml(l.to.city)}</strong>
+                        <span style="color:var(--ink-muted);margin-left:6px;font-size:11px;">${escapeHtml(l.date || '')}</span>
+                      </span>
+                      <span style="font-family:var(--font-mono);font-size:11px;color:var(--ink-secondary);white-space:nowrap;">
+                        ${l.mode} · ${Math.round(l.km).toLocaleString()} km
+                      </span>
+                    </label>`
+                        )
+                        .join('')
+                }
+              </div>
+
+              <label class="toggle-row">
+                <span><span class="toggle-label">Replace current journey stops</span></span>
+                <span class="switch"><input type="checkbox" id="imp-replace" ${im.replace ? 'checked' : ''} /><span class="switch-track"></span></span>
+              </label>
+            `
+                : ''
+            }
+          </div>
+          <div class="modal-footer">
+            <button type="button" class="btn btn-ghost" id="imp-cancel">Cancel</button>
+            <button type="button" class="btn btn-primary" id="imp-apply" ${selectedCount === 0 ? 'disabled' : ''}>
+              Import ${selectedCount > 0 ? `${selectedCount} Stop${selectedCount > 1 ? 's' : ''}` : 'Stops'}
+            </button>
+          </div>
+        </div>
+      </div>
+    `;
+
+    const close = () => {
+      importModalState = null;
+      modalRoot.innerHTML = '';
+    };
+    document.getElementById('modal-close').onclick = close;
+    document.getElementById('imp-cancel').onclick = close;
+    document.getElementById('modal-backdrop').addEventListener('click', (e) => {
+      if (e.target.id === 'modal-backdrop') close();
+    });
+
+    const handleFiles = async (files) => {
+      if (!files || !files.length) return;
+      im.loading = true;
+      renderModals();
+      try {
+        const parsed = isTimeline ? await parseGoogleTimelineFiles(files) : await parsePhotosExif(files);
+        im.parsed = parsed;
+        if (parsed.years.includes(2026)) im.year = '2026';
+        else if (parsed.years.length > 0) im.year = String(parsed.years[0]);
+        else im.year = 'all';
+        im.previewLegs = buildLegsFromParsed(parsed, { year: im.year, minKm: im.minKm });
+        if (!im.previewLegs.length && !isTimeline && parsed.gpsFound === 0) {
+          showToast('No GPS metadata found in those photos');
+        }
+      } catch (err) {
+        showToast(`Could not read file: ${err.message || 'Invalid format'}`);
+      } finally {
+        im.loading = false;
+        renderModals();
+      }
+    };
+
+    const dz = document.getElementById('imp-dropzone');
+    const fi = document.getElementById('imp-file-input');
+    dz.addEventListener('click', () => fi.click());
+    fi.addEventListener('change', (e) => handleFiles(e.target.files));
+    dz.addEventListener('dragover', (e) => {
+      e.preventDefault();
+      dz.classList.add('dragover');
+    });
+    dz.addEventListener('dragleave', () => dz.classList.remove('dragover'));
+    dz.addEventListener('drop', (e) => {
+      e.preventDefault();
+      dz.classList.remove('dragover');
+      handleFiles(e.dataTransfer.files);
+    });
+
+    document.getElementById('imp-year')?.addEventListener('change', (e) => {
+      im.year = e.target.value;
+      im.previewLegs = buildLegsFromParsed(im.parsed, { year: im.year, minKm: im.minKm });
+      renderModals();
+    });
+
+    const minSlider = document.getElementById('imp-minkm');
+    minSlider?.addEventListener('input', (e) => {
+      im.minKm = Number(e.target.value);
+      const lbl = document.getElementById('imp-minkm-val');
+      if (lbl) lbl.textContent = `${im.minKm} km`;
+    });
+    minSlider?.addEventListener('change', () => {
+      im.previewLegs = buildLegsFromParsed(im.parsed, { year: im.year, minKm: im.minKm });
+      renderModals();
+    });
+
+    modalRoot.querySelectorAll('[data-imp-chk]').forEach((chk) => {
+      chk.addEventListener('change', () => {
+        im.previewLegs[Number(chk.dataset.impChk)].included = chk.checked;
+        const count = im.previewLegs.filter((l) => l.included).length;
+        const applyBtn = document.getElementById('imp-apply');
+        if (applyBtn) {
+          applyBtn.disabled = count === 0;
+          applyBtn.textContent = count > 0 ? `Import ${count} Stop${count > 1 ? 's' : ''}` : 'Import Stops';
+        }
+      });
+    });
+
+    document.getElementById('imp-replace')?.addEventListener('change', (e) => {
+      im.replace = e.target.checked;
+    });
+
+    document.getElementById('imp-apply')?.addEventListener('click', () => {
+      const picked = im.previewLegs
+        .filter((l) => l.included)
+        .map(({ included, km, ...rest }) => rest);
+      if (!picked.length) return;
+      if (im.replace) appState.journey.legs = picked;
+      else appState.journey.legs.push(...picked);
+      if (im.year !== 'all') appState.journey.hookTitle = `My ${im.year} travel wrapped`;
+      appState.time = 0.9;
+      persistState();
+      renderTimelineTicks();
+      renderJourneyStopsTab();
+      close();
+      showToast(`Imported ${picked.length} stop${picked.length > 1 ? 's' : ''} onto satellite map`);
+    });
+    return;
+  }
+
   if (showBulkModal) {
     modalRoot.innerHTML = `
       <div class="modal-backdrop" id="modal-backdrop">
