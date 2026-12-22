@@ -1605,14 +1605,31 @@ function renderModals() {
                 <div class="field">
                   <label class="field-label">Year Filter</label>
                   <select class="select" id="imp-year">
-                    <option value="all" ${im.year === 'all' ? 'selected' : ''}>All years</option>
-                    ${im.parsed.years.map((y) => `<option value="${y}" ${String(im.year) === String(y) ? 'selected' : ''}>${y}</option>`).join('')}
+                    <option value="all" ${im.year === 'all' ? 'selected' : ''}>All years (${im.parsed.totalEvents.toLocaleString()})</option>
+                    ${im.parsed.years
+                      .map((y) => {
+                        const cnt = im.parsed.yearCounts?.[y] || 0;
+                        return `<option value="${y}" ${String(im.year) === String(y) ? 'selected' : ''}>${y}${cnt ? ` (${cnt.toLocaleString()})` : ''}</option>`;
+                      })
+                      .join('')}
                   </select>
                 </div>
                 <div class="field">
                   <label class="field-label"><span>Min Leg Distance</span><span class="field-value" id="imp-minkm-val">${im.minKm} km</span></label>
                   <input type="range" class="range" id="imp-minkm" min="15" max="500" step="5" value="${im.minKm}" />
                 </div>
+              </div>
+
+              <div class="section-header" style="margin-bottom:-4px;">
+                <span class="helper-note" style="margin:0;"><strong>${im.previewLegs.length}</strong> inter-city trip${im.previewLegs.length === 1 ? '' : 's'} matched (showing all)</span>
+                ${
+                  im.previewLegs.length > 0
+                    ? `<div style="display:flex;gap:4px;">
+                        <button type="button" class="btn btn-sm btn-ghost" id="imp-sel-all">All</button>
+                        <button type="button" class="btn btn-sm btn-ghost" id="imp-sel-none">None</button>
+                      </div>`
+                    : ''
+                }
               </div>
 
               <div class="import-preview-list" id="imp-preview-list">
@@ -1675,7 +1692,7 @@ function renderModals() {
         if (parsed.years.includes(2026)) im.year = '2026';
         else if (parsed.years.length > 0) im.year = String(parsed.years[0]);
         else im.year = 'all';
-        im.previewLegs = buildLegsFromParsed(parsed, { year: im.year, minKm: im.minKm });
+        im.previewLegs = buildLegsFromParsed(parsed, { year: im.year, minKm: im.minKm, maxLegs: 0 }).legs;
         if (!im.previewLegs.length && !isTimeline && parsed.gpsFound === 0) {
           showToast('No GPS metadata found in those photos');
         }
@@ -1704,7 +1721,7 @@ function renderModals() {
 
     document.getElementById('imp-year')?.addEventListener('change', (e) => {
       im.year = e.target.value;
-      im.previewLegs = buildLegsFromParsed(im.parsed, { year: im.year, minKm: im.minKm });
+      im.previewLegs = buildLegsFromParsed(im.parsed, { year: im.year, minKm: im.minKm, maxLegs: 0 }).legs;
       renderModals();
     });
 
@@ -1715,19 +1732,34 @@ function renderModals() {
       if (lbl) lbl.textContent = `${im.minKm} km`;
     });
     minSlider?.addEventListener('change', () => {
-      im.previewLegs = buildLegsFromParsed(im.parsed, { year: im.year, minKm: im.minKm });
+      im.previewLegs = buildLegsFromParsed(im.parsed, { year: im.year, minKm: im.minKm, maxLegs: 0 }).legs;
       renderModals();
+    });
+
+    const syncApplyCount = () => {
+      const count = im.previewLegs.filter((l) => l.included).length;
+      const applyBtn = document.getElementById('imp-apply');
+      if (applyBtn) {
+        applyBtn.disabled = count === 0;
+        applyBtn.textContent = count > 0 ? `Import ${count} Stop${count > 1 ? 's' : ''}` : 'Import Stops';
+      }
+    };
+
+    document.getElementById('imp-sel-all')?.addEventListener('click', () => {
+      im.previewLegs.forEach((l) => (l.included = true));
+      modalRoot.querySelectorAll('[data-imp-chk]').forEach((c) => (c.checked = true));
+      syncApplyCount();
+    });
+    document.getElementById('imp-sel-none')?.addEventListener('click', () => {
+      im.previewLegs.forEach((l) => (l.included = false));
+      modalRoot.querySelectorAll('[data-imp-chk]').forEach((c) => (c.checked = false));
+      syncApplyCount();
     });
 
     modalRoot.querySelectorAll('[data-imp-chk]').forEach((chk) => {
       chk.addEventListener('change', () => {
         im.previewLegs[Number(chk.dataset.impChk)].included = chk.checked;
-        const count = im.previewLegs.filter((l) => l.included).length;
-        const applyBtn = document.getElementById('imp-apply');
-        if (applyBtn) {
-          applyBtn.disabled = count === 0;
-          applyBtn.textContent = count > 0 ? `Import ${count} Stop${count > 1 ? 's' : ''}` : 'Import Stops';
-        }
+        syncApplyCount();
       });
     });
 
