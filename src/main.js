@@ -1168,13 +1168,42 @@ function renderStyleTab() {
       <div class="section-divider"></div>
 
       <div class="inspector-section">
+        <div class="section-header">
+          <h2 class="section-title">Video Speed & Length</h2>
+          <span class="field-value" id="j-total-dur-lbl">Total: ${formatClock(getTemplate('satellite-journey').getTimeline(active).total)}</span>
+        </div>
+        <div class="field">
+          <label class="field-label">Fit to Target Length</label>
+          <div class="segmented">
+            <button type="button" data-jtarget="0" class="${!active.targetDuration && !active.secPerLeg ? 'active' : ''}">Auto</button>
+            <button type="button" data-jtarget="15" class="${Number(active.targetDuration) === 15 ? 'active' : ''}">15s</button>
+            <button type="button" data-jtarget="30" class="${Number(active.targetDuration) === 30 ? 'active' : ''}">30s</button>
+            <button type="button" data-jtarget="60" class="${Number(active.targetDuration) === 60 ? 'active' : ''}">60s</button>
+            <button type="button" data-jtarget="90" class="${Number(active.targetDuration) === 90 ? 'active' : ''}">90s</button>
+          </div>
+        </div>
+        <div class="field">
+          <label class="field-label">
+            <span>Seconds per stop</span>
+            <span class="field-value" id="j-sec-lbl">${getTemplate('satellite-journey').getTimeline(active).legDur.toFixed(2)}s</span>
+          </label>
+          <input
+            type="range"
+            class="range"
+            id="j-sec-slider"
+            min="0.2"
+            max="4.5"
+            step="0.05"
+            value="${getTemplate('satellite-journey').getTimeline(active).legDur.toFixed(2)}"
+          />
+        </div>
         <div class="field-row">
           <div class="field">
-            <label class="field-label">Pacing</label>
+            <label class="field-label">Auto Pace</label>
             <div class="segmented">
-              <button type="button" data-jpace="fast" class="${active.pace === 'fast' ? 'active' : ''}">Fast</button>
-              <button type="button" data-jpace="balanced" class="${active.pace === 'balanced' ? 'active' : ''}">Mid</button>
-              <button type="button" data-jpace="cinematic" class="${active.pace === 'cinematic' ? 'active' : ''}">Slow</button>
+              <button type="button" data-jpace="fast" class="${!active.targetDuration && !active.secPerLeg && active.pace === 'fast' ? 'active' : ''}">Fast</button>
+              <button type="button" data-jpace="balanced" class="${!active.targetDuration && !active.secPerLeg && active.pace === 'balanced' ? 'active' : ''}">Mid</button>
+              <button type="button" data-jpace="cinematic" class="${!active.targetDuration && !active.secPerLeg && active.pace === 'cinematic' ? 'active' : ''}">Slow</button>
             </div>
           </div>
           <div class="field">
@@ -1217,9 +1246,38 @@ function renderStyleTab() {
         renderStyleTab();
       });
     });
+    inspectorBodyEl.querySelectorAll('[data-jtarget]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const val = Number(btn.dataset.jtarget) || 0;
+        active.targetDuration = val;
+        active.secPerLeg = 0;
+        appState.time = Math.min(appState.time, getTemplate('satellite-journey').getTimeline(active).total * 0.5);
+        persistState();
+        renderTimelineTicks();
+        renderStyleTab();
+      });
+    });
+    const jSecSlider = document.getElementById('j-sec-slider');
+    jSecSlider?.addEventListener('input', (e) => {
+      const val = Number(e.target.value);
+      active.secPerLeg = val;
+      active.targetDuration = 0;
+      const tl = getTemplate('satellite-journey').getTimeline(active);
+      const sl = document.getElementById('j-sec-lbl');
+      const tot = document.getElementById('j-total-dur-lbl');
+      if (sl) sl.textContent = `${tl.legDur.toFixed(2)}s`;
+      if (tot) tot.textContent = `Total: ${formatClock(tl.total)}`;
+      renderTimelineTicks();
+    });
+    jSecSlider?.addEventListener('change', () => {
+      persistState();
+      renderStyleTab();
+    });
     inspectorBodyEl.querySelectorAll('[data-jpace]').forEach((btn) => {
       btn.addEventListener('click', () => {
         active.pace = btn.dataset.jpace;
+        active.targetDuration = 0;
+        active.secPerLeg = 0;
         persistState();
         renderTimelineTicks();
         renderStyleTab();
@@ -1276,7 +1334,46 @@ function renderStyleTab() {
 
     ${
       !isMontage
-        ? `
+        ? isGlobe
+          ? `
+      <div class="inspector-section">
+        <div class="section-header">
+          <h2 class="section-title">Video Speed & Length</h2>
+          <span class="field-value" id="g-total-dur-lbl">Total: ${formatClock(getTemplate('flight-globe').getTimeline(active).total)}</span>
+        </div>
+        <div class="field">
+          <label class="field-label">Fit to Target Length</label>
+          <div class="segmented">
+            <button type="button" data-gtarget="0" class="${!active.targetDuration && !active.secPerLeg ? 'active' : ''}">Auto</button>
+            <button type="button" data-gtarget="15" class="${Number(active.targetDuration) === 15 ? 'active' : ''}">15s</button>
+            <button type="button" data-gtarget="30" class="${Number(active.targetDuration) === 30 ? 'active' : ''}">30s</button>
+            <button type="button" data-gtarget="60" class="${Number(active.targetDuration) === 60 ? 'active' : ''}">60s</button>
+            <button type="button" data-gtarget="90" class="${Number(active.targetDuration) === 90 ? 'active' : ''}">90s</button>
+          </div>
+        </div>
+        <div class="field">
+          <label class="field-label">
+            <span>Seconds per flight</span>
+            <span class="field-value" id="g-sec-lbl">${getTemplate('flight-globe').getTimeline(active).legDuration.toFixed(2)}s</span>
+          </label>
+          <input
+            type="range"
+            class="range"
+            id="g-sec-slider"
+            min="0.2"
+            max="4.5"
+            step="0.05"
+            value="${getTemplate('flight-globe').getTimeline(active).legDuration.toFixed(2)}"
+          />
+        </div>
+        <div class="segmented" id="pace-seg">
+          <button type="button" data-pace="fast" class="${!active.targetDuration && !active.secPerLeg && active.pace === 'fast' ? 'active' : ''}">Fast</button>
+          <button type="button" data-pace="balanced" class="${!active.targetDuration && !active.secPerLeg && active.pace === 'balanced' ? 'active' : ''}">Balanced</button>
+          <button type="button" data-pace="cinematic" class="${!active.targetDuration && !active.secPerLeg && active.pace === 'cinematic' ? 'active' : ''}">Cinematic</button>
+        </div>
+      </div>
+    `
+          : `
       <div class="inspector-section">
         <h2 class="section-title">Pacing</h2>
         <div class="segmented" id="pace-seg">
@@ -1355,9 +1452,38 @@ function renderStyleTab() {
     });
   });
 
+  inspectorBodyEl.querySelectorAll('[data-gtarget]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      active.targetDuration = Number(btn.dataset.gtarget) || 0;
+      active.secPerLeg = 0;
+      appState.time = Math.min(appState.time, getTemplate('flight-globe').getTimeline(active).total * 0.5);
+      persistState();
+      renderTimelineTicks();
+      renderStyleTab();
+    });
+  });
+
+  const gSecSlider = document.getElementById('g-sec-slider');
+  gSecSlider?.addEventListener('input', (e) => {
+    active.secPerLeg = Number(e.target.value);
+    active.targetDuration = 0;
+    const tl = getTemplate('flight-globe').getTimeline(active);
+    const sl = document.getElementById('g-sec-lbl');
+    const tot = document.getElementById('g-total-dur-lbl');
+    if (sl) sl.textContent = `${tl.legDuration.toFixed(2)}s`;
+    if (tot) tot.textContent = `Total: ${formatClock(tl.total)}`;
+    renderTimelineTicks();
+  });
+  gSecSlider?.addEventListener('change', () => {
+    persistState();
+    renderStyleTab();
+  });
+
   inspectorBodyEl.querySelectorAll('[data-pace]').forEach((btn) => {
     btn.addEventListener('click', () => {
       active.pace = btn.dataset.pace;
+      active.targetDuration = 0;
+      active.secPerLeg = 0;
       persistState();
       renderTimelineTicks();
       renderStyleTab();
@@ -1775,12 +1901,17 @@ function renderModals() {
       if (im.replace) appState.journey.legs = picked;
       else appState.journey.legs.push(...picked);
       if (im.year !== 'all') appState.journey.hookTitle = `My ${im.year} travel wrapped`;
+      let speedMsg = '';
+      if (appState.journey.legs.length > 18 && !appState.journey.targetDuration && !appState.journey.secPerLeg) {
+        appState.journey.targetDuration = 30;
+        speedMsg = ' · fitted to 30s';
+      }
       appState.time = 0.9;
       persistState();
       renderTimelineTicks();
       renderJourneyStopsTab();
       close();
-      showToast(`Imported ${picked.length} stop${picked.length > 1 ? 's' : ''} onto satellite map`);
+      showToast(`Imported ${picked.length} stop${picked.length > 1 ? 's' : ''}${speedMsg}`);
     });
     return;
   }

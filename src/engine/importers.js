@@ -231,12 +231,18 @@ export async function parseGoogleTimelineFiles(files) {
     // Format A: Modern Android / iOS on-device export (semanticSegments + optional rawSignals)
     if (Array.isArray(json.semanticSegments) || Array.isArray(json.rawSignals)) {
       detectedFormat = 'On-Device Timeline';
+      const BUFFER_MS = 30 * 60 * 1000; // 30-minute overlap buffer
+      const coveredActivityWindows = [];
+      const coveredAnyWindows = [];
+      const pendingPaths = [];
 
       if (Array.isArray(json.semanticSegments)) {
         for (const seg of json.semanticSegments) {
           const start = safeDate(seg.startTime);
           const end = safeDate(seg.endTime);
           const refTime = start || end;
+          const startMs = start ? start.getTime() : refTime ? refTime.getTime() : null;
+          const endMs = end ? end.getTime() : startMs;
           const durHours = start && end ? Math.max(0, (end - start) / 3_600_000) : 0;
 
           if (seg.activity) {
@@ -247,14 +253,20 @@ export async function parseGoogleTimelineFiles(files) {
               const km = Number.isFinite(rawDist) && rawDist > 0 ? rawDist / 1000 : distanceKm(fromPt, toPt);
               events.push({
                 kind: 'move',
+                src: 'activity',
                 from: fromPt,
                 to: toPt,
                 km,
                 time: refTime,
+                endTime: end || refTime,
                 year: refTime ? refTime.getFullYear() : null,
                 mode: mapGoogleMode(seg.activity.topCandidate?.type, km, durHours),
               });
               counts.activity++;
+              if (startMs != null && endMs != null) {
+                coveredActivityWindows.push([startMs - BUFFER_MS, endMs + BUFFER_MS]);
+                coveredAnyWindows.push([startMs - BUFFER_MS, endMs + BUFFER_MS]);
+              }
             }
           }
 
@@ -265,58 +277,92 @@ export async function parseGoogleTimelineFiles(files) {
             if (pt) {
               events.push({
                 kind: 'visit',
+                src: 'visit',
                 pt,
                 time: refTime,
                 year: refTime ? refTime.getFullYear() : null,
               });
               counts.visit++;
+              if (startMs != null && endMs != null) {
+                coveredAnyWindows.push([startMs - BUFFER_MS, endMs + BUFFER_MS]);
+              }
             }
           }
 
-          // IMPORTANT: Real Android Timeline.json frequently stores flights/road trips ONLY as timelinePath!
+          // Hold timelinePath until all activity/visit windows are collected so we ONLY fill true gaps!
           if (Array.isArray(seg.timelinePath) && seg.timelinePath.length > 0) {
-            const pFirst = parseLatLng(seg.timelinePath[0]);
-            const pLast = parseLatLng(seg.timelinePath[seg.timelinePath.length - 1]);
-            const tFirst = safeDate(seg.timelinePath[0].time) || start;
-            const tLast = safeDate(seg.timelinePath[seg.timelinePath.length - 1].time) || end || tFirst;
-
-            if (pFirst) {
-              events.push({
-                kind: 'visit',
-                pt: pFirst,
-                time: tFirst,
-                year: tFirst ? tFirst.getFullYear() : null,
-              });
-              counts.path++;
-            }
-            if (pLast && seg.timelinePath.length > 1) {
-              const spanKm = pFirst ? distanceKm(pFirst, pLast) : 0;
-              if (spanKm >= 25) {
-                const pathHours = tFirst && tLast ? Math.max(0, (tLast - tFirst) / 3_600_000) : durHours;
-                events.push({
-                  kind: 'move',
-                  from: pFirst,
-                  to: pLast,
-                  km: spanKm,
-                  time: tLast,
-                  year: tLast ? tLast.getFullYear() : null,
-                  mode: mapGoogleMode('', spanKm, pathHours),
-                });
-                counts.path++;
-              } else {
-                events.push({
-                  kind: 'visit',
-                  pt: pLast,
-                  time: tLast,
-                  year: tLast ? tLast.getFullYear() : null,
-                });
-              }
-            }
+            pendingPaths.push({ seg, start, end, durHours });
           }
         }
       }
 
-      // Also scan rawSignals (captures trips in Airplane Mode / missing semantic segments)
+      const isOverlapping = (tMs, windows) => {
+        if (tMs == null) return false;
+        for (let i = 0; i < windows.length; i++) {
+          if (tMs >= windows[i][0] && tMs <= windows[i][1]) return true;
+        }
+        return false;
+      };
+
+      const rangeOverlaps = (aMs, bMs, windows) => {
+        if (aMs == null || bMs == null) return false;
+        for (let i = 0; i < windows.length; i++) {
+          if (aMs <= windows[i][1] && bMs >= windows[i][0]) return true;
+        }
+        return false;
+      };
+
+      // Only add timelinePath points/moves that don't duplicate an existing activity segment
+      for (const { seg, start, end, durHours } of pendingPaths) {
+        const pFirst = parseLatLng(seg.timelinePath[0]);
+        const pLast = parseLatLng(seg.timelinePath[seg.timelinePath.length - 1]);
+        const tFirst = safeDate(seg.timelinePath[0].time) || start;
+        const tLast = safeDate(seg.timelinePath[seg.timelinePath.length - 1].time) || end || tFirst;
+        const tFirstMs = tFirst ? tFirst.getTime() : null;
+        const tLastMs = tLast ? tLast.getTime() : tFirstMs;
+
+        if (seg.timelinePath.length > 1 && pFirst && pLast) {
+          const spanKm = distanceKm(pFirst, pLast);
+          if (spanKm >= 25 && !rangeOverlaps(tFirstMs, tLastMs, coveredActivityWindows)) {
+            const pathHours = tFirst && tLast ? Math.max(0, (tLast - tFirst) / 3_600_000) : durHours;
+            events.push({
+              kind: 'move',
+              src: 'path',
+              from: pFirst,
+              to: pLast,
+              km: spanKm,
+              time: tFirst,
+              endTime: tLast,
+              year: tFirst ? tFirst.getFullYear() : null,
+              mode: mapGoogleMode('', spanKm, pathHours),
+            });
+            counts.path++;
+            if (tFirstMs != null && tLastMs != null) {
+              coveredAnyWindows.push([tFirstMs - BUFFER_MS, tLastMs + BUFFER_MS]);
+            }
+          } else if (!isOverlapping(tFirstMs, coveredAnyWindows)) {
+            events.push({
+              kind: 'visit',
+              src: 'path',
+              pt: pFirst,
+              time: tFirst,
+              year: tFirst ? tFirst.getFullYear() : null,
+            });
+            counts.path++;
+          }
+        } else if (pFirst && !isOverlapping(tFirstMs, coveredAnyWindows)) {
+          events.push({
+            kind: 'visit',
+            src: 'path',
+            pt: pFirst,
+            time: tFirst,
+            year: tFirst ? tFirst.getFullYear() : null,
+          });
+          counts.path++;
+        }
+      }
+
+      // Only add rawSignals pings outside ALL semanticSegments windows (Airplane Mode / gap filler)
       if (Array.isArray(json.rawSignals) && json.rawSignals.length > 0) {
         const step = Math.max(1, Math.floor(json.rawSignals.length / 5000));
         for (let i = 0; i < json.rawSignals.length; i += step) {
@@ -325,15 +371,16 @@ export async function parseGoogleTimelineFiles(files) {
           if (!pos) continue;
           const pt = parseLatLng(pos.LatLng || pos.latLng || pos);
           const dt = safeDate(pos.timestamp);
-          if (pt && dt) {
-            events.push({
-              kind: 'visit',
-              pt,
-              time: dt,
-              year: dt.getFullYear(),
-            });
-            counts.raw++;
-          }
+          if (!pt || !dt) continue;
+          if (isOverlapping(dt.getTime(), coveredAnyWindows)) continue;
+          events.push({
+            kind: 'visit',
+            src: 'raw',
+            pt,
+            time: dt,
+            year: dt.getFullYear(),
+          });
+          counts.raw++;
         }
       }
 
@@ -498,7 +545,36 @@ export function buildLegsFromParsed(parsed, { year = 'all', minKm = 80, maxLegs 
   let lastCity = null;
   let lastTime = null;
 
+  const MODE_RANK = { plane: 5, train: 4, boat: 3, bus: 2, car: 1 };
+
+  const pushLeg = (leg) => {
+    const prev = rawLegs[rawLegs.length - 1];
+    if (prev) {
+      const sameRoute =
+        prev.from.city === leg.from.city && prev.to.city === leg.to.city;
+      const gapHours =
+        prev.ts && leg.ts ? Math.abs(leg.ts - prev.ts) / 3_600_000 : Infinity;
+
+      // Exact back-to-back duplicate (within 48h or same month)
+      if (sameRoute && (gapHours <= 48 || (prev.date && prev.date === leg.date))) {
+        if ((MODE_RANK[leg.mode] || 0) > (MODE_RANK[prev.mode] || 0)) prev.mode = leg.mode;
+        if (leg.km > prev.km) prev.km = leg.km;
+        return false;
+      }
+
+      // GPS jitter bounce-back: A -> B followed immediately by B -> A within < 2 hours
+      const isBounce =
+        prev.from.city === leg.to.city && prev.to.city === leg.from.city && gapHours < 2;
+      if (isBounce) {
+        return false;
+      }
+    }
+    rawLegs.push(leg);
+    return true;
+  };
+
   for (const ev of filtered) {
+    const evMs = ev.time ? ev.time.getTime() : 0;
     if (ev.kind === 'move') {
       const km = ev.km || distanceKm(ev.from, ev.to);
       if (km < minKm) {
@@ -506,13 +582,15 @@ export function buildLegsFromParsed(parsed, { year = 'all', minKm = 80, maxLegs 
         if (lastCity && distanceKm(lastCity, ev.to) >= minKm) {
           const driftedTo = resolveNearestCity(ev.to.lat, ev.to.lng);
           if (driftedTo.city !== lastCity.city || driftedTo.country !== lastCity.country) {
-            rawLegs.push({
+            const driftKm = distanceKm(lastCity, ev.to);
+            pushLeg({
               id: `imp-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
               from: lastCity,
               to: driftedTo,
-              mode: distanceKm(lastCity, ev.to) > 650 ? 'plane' : 'car',
+              mode: driftKm > 650 ? 'plane' : 'car',
               date: toMonthLabel(ev.time),
-              km: distanceKm(lastCity, ev.to),
+              ts: evMs,
+              km: driftKm,
               note: '',
               included: true,
             });
@@ -527,7 +605,25 @@ export function buildLegsFromParsed(parsed, { year = 'all', minKm = 80, maxLegs 
       const toPlace = resolveNearestCity(ev.to.lat, ev.to.lng);
       if (fromPlace.city === toPlace.city && fromPlace.country === toPlace.country) continue;
 
-      // If there's an unrecorded gap between lastCity and this move's origin, bridge it!
+      const prevLeg = rawLegs[rawLegs.length - 1];
+      const hoursSincePrev = prevLeg?.ts && evMs ? Math.abs(evMs - prevLeg.ts) / 3_600_000 : Infinity;
+
+      // Guard: if this move is a duplicate of the immediately preceding A -> B within 48h,
+      // DO NOT insert a fake B -> A bridge before skipping it!
+      if (
+        prevLeg &&
+        prevLeg.from.city === fromPlace.city &&
+        prevLeg.to.city === toPlace.city &&
+        (hoursSincePrev <= 48 || (prevLeg.date && prevLeg.date === toMonthLabel(ev.time)))
+      ) {
+        if ((MODE_RANK[ev.mode] || 0) > (MODE_RANK[prevLeg.mode] || 0)) prevLeg.mode = ev.mode;
+        if (km > prevLeg.km) prevLeg.km = km;
+        lastCity = toPlace;
+        lastTime = ev.time;
+        continue;
+      }
+
+      // If there's a genuine unrecorded gap between lastCity and this move's origin, bridge it
       if (
         lastCity &&
         (lastCity.city !== fromPlace.city || lastCity.country !== fromPlace.country) &&
@@ -535,24 +631,26 @@ export function buildLegsFromParsed(parsed, { year = 'all', minKm = 80, maxLegs 
       ) {
         const gapKm = distanceKm(lastCity, fromPlace);
         const gapHours = ev.time && lastTime ? Math.max(0, (ev.time - lastTime) / 3_600_000) : 0;
-        rawLegs.push({
+        pushLeg({
           id: `imp-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
           from: lastCity,
           to: fromPlace,
           mode: gapKm > 650 || (gapHours > 0 && gapHours < 24 && gapKm / gapHours > 250) ? 'plane' : 'car',
           date: toMonthLabel(ev.time),
+          ts: evMs,
           km: gapKm,
           note: '',
           included: true,
         });
       }
 
-      rawLegs.push({
+      pushLeg({
         id: `imp-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
         from: fromPlace,
         to: toPlace,
         mode: ev.mode || (km > 650 ? 'plane' : 'car'),
         date: toMonthLabel(ev.time),
+        ts: evMs,
         km,
         note: '',
         included: true,
@@ -574,12 +672,13 @@ export function buildLegsFromParsed(parsed, { year = 'all', minKm = 80, maxLegs 
       const inferredMode =
         km > 650 || (durHours > 0 && durHours < 24 && km / durHours > 250) ? 'plane' : 'car';
 
-      rawLegs.push({
+      pushLeg({
         id: `imp-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
         from: lastCity,
         to: nextCity,
         mode: inferredMode,
         date: toMonthLabel(ev.time),
+        ts: evMs,
         km,
         note: '',
         included: true,
@@ -589,21 +688,20 @@ export function buildLegsFromParsed(parsed, { year = 'all', minKm = 80, maxLegs 
     }
   }
 
-  // Collapse immediate exact duplicates (e.g., overlapping activity + timelinePath + rawSignal for the SAME trip)
+  // Final cleanup pass: remove ts internal field & collapse any remaining exact back-to-back pair
   const deduped = [];
   for (const leg of rawLegs) {
     const prev = deduped[deduped.length - 1];
     if (
       prev &&
       prev.from.city === leg.from.city &&
-      prev.to.city === leg.to.city &&
-      prev.date === leg.date
+      prev.to.city === leg.to.city
     ) {
-      // Keep whichever entry has a more specific non-default mode (e.g. plane/train/bus/boat over car)
-      if (prev.mode === 'car' && leg.mode !== 'car') prev.mode = leg.mode;
+      if ((MODE_RANK[leg.mode] || 0) > (MODE_RANK[prev.mode] || 0)) prev.mode = leg.mode;
       continue;
     }
-    deduped.push(leg);
+    const { ts, ...clean } = leg;
+    deduped.push(clean);
   }
 
   const totalFound = deduped.length;

@@ -20,14 +20,29 @@ const PACE_LEG_SEC = {
 
 export function getJourneyTimeline(state) {
   const count = Math.max(0, state.legs.length);
-  const introEnd = state.introPhoto?.img ? INTRO_HOOK_DUR : 0.7;
-  const legDur = PACE_LEG_SEC[state.pace] || PACE_LEG_SEC.balanced;
+  const target = Number(state.targetDuration) || 0;
+  const customSec = Number(state.secPerLeg) || 0;
+
+  let introEnd = state.introPhoto?.img ? INTRO_HOOK_DUR : 0.7;
+  let finaleDur = FINALE_DUR;
+  let legDur = PACE_LEG_SEC[state.pace] || PACE_LEG_SEC.balanced;
+
+  if (count > 0 && target > 0) {
+    // Automatically scale intro/finale neatly on compact 15s–30s reels so the map gets most screen time
+    introEnd = state.introPhoto?.img ? Math.min(INTRO_HOOK_DUR, target * 0.1) : Math.min(0.7, target * 0.04);
+    finaleDur = clamp(target * 0.14, 1.6, FINALE_DUR);
+    legDur = clamp((target - introEnd - finaleDur) / count, 0.18, 5.0);
+  } else if (customSec > 0) {
+    legDur = clamp(customSec, 0.18, 5.0);
+    finaleDur = legDur < 0.8 ? 2.0 : FINALE_DUR;
+  }
+
   const legsEnd = introEnd + count * legDur;
-  const total = count === 0 ? 4.5 : legsEnd + FINALE_DUR;
+  const total = count === 0 ? 4.5 : legsEnd + finaleDur;
   const ticks = [];
   for (let i = 0; i < count; i++) ticks.push((introEnd + i * legDur) / total);
   if (count > 0) ticks.push(legsEnd / total);
-  return { introEnd, legDur, legsEnd, total, ticks };
+  return { introEnd, legDur, finaleDur, legsEnd, total, ticks };
 }
 
 /**
@@ -794,7 +809,7 @@ export function renderSatelliteJourneyFrame(ctx, width, height, t, state) {
   }
 
   // Finale Zoom-Out showing the ENTIRE year's route across the satellite map!
-  const fp = clamp((t - tl.legsEnd) / FINALE_DUR, 0, 1);
+  const fp = clamp((t - tl.legsEnd) / tl.finaleDur, 0, 1);
   const fe = easeInOutCubic(clamp(fp / 0.5, 0, 1));
   const lastLeg = state.legs[state.legs.length - 1];
   const lastZoom = zoomForLeg(lastLeg.from, lastLeg.to, lastLeg.mode, width, height);

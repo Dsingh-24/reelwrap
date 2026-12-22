@@ -51,10 +51,24 @@ const STARS = (() => {
 
 export function getFlightTimeline(state) {
   const legsCount = Math.max(0, state.flights.length);
-  const legDuration = PACE_SECONDS[state.pace] || PACE_SECONDS.balanced;
-  const introEnd = INTRO_DURATION;
+  const target = Number(state.targetDuration) || 0;
+  const customSec = Number(state.secPerLeg) || 0;
+
+  let introEnd = INTRO_DURATION;
+  let finaleDur = FINALE_DURATION;
+  let legDuration = PACE_SECONDS[state.pace] || PACE_SECONDS.balanced;
+
+  if (legsCount > 0 && target > 0) {
+    introEnd = clamp(target * 0.08, 0.9, INTRO_DURATION);
+    finaleDur = clamp(target * 0.14, 1.8, FINALE_DURATION);
+    legDuration = clamp((target - introEnd - finaleDur) / legsCount, 0.2, 5.0);
+  } else if (customSec > 0) {
+    legDuration = clamp(customSec, 0.2, 5.0);
+    finaleDur = legDuration < 0.8 ? 2.2 : FINALE_DURATION;
+  }
+
   const flightsEnd = introEnd + legsCount * legDuration;
-  const total = legsCount === 0 ? 5 : flightsEnd + FINALE_DURATION;
+  const total = legsCount === 0 ? 5 : flightsEnd + finaleDur;
   const ticks = [];
   for (let i = 0; i < legsCount; i++) {
     ticks.push((introEnd + i * legDuration) / total);
@@ -63,6 +77,7 @@ export function getFlightTimeline(state) {
   return {
     introEnd,
     legDuration,
+    finaleDur,
     flightsEnd,
     total,
     ticks,
@@ -167,7 +182,7 @@ function sampleChoreography(t, stats, timeline, userOverride) {
   }
 
   // Finale pullback showing ALL flights around the spinning globe
-  const fp = clamp((t - flightsEnd) / FINALE_DURATION, 0, 1);
+  const fp = clamp((t - flightsEnd) / timeline.finaleDur, 0, 1);
   const fe = easeOutCubic(clamp(fp / 0.48, 0, 1));
   const avgCoord = computeBalancedCentroid(legs);
   const destCoord = slerpCoord(lastTo, [wrapLng(avgCoord[0] + fp * 22), clampLat(avgCoord[1] * 0.65 + 16)], fe);
