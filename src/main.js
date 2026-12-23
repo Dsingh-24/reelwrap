@@ -2043,7 +2043,7 @@ function renderModals() {
               </div>
             </div>
 
-            <p class="helper-note">Rendered locally in your browser using <code>${best.label}</code>. Keep this tab visible until rendering finishes.</p>
+            <p class="helper-note">Rendered locally frame-by-frame as <code>${best.label}</code> with full duration metadata for Instagram & WhatsApp sharing.</p>
 
             <div id="export-progress-wrap" class="hidden" style="display:flex;flex-direction:column;gap:6px;">
               <div class="field-label">
@@ -2106,12 +2106,14 @@ function renderModals() {
             const pVal = Math.round(p * 100);
             fill.style.width = `${pVal}%`;
             pct.textContent = `${pVal}%`;
-            stTxt.textContent = `Recording ${tCur.toFixed(1)}s / ${tTot.toFixed(1)}s…`;
+            stTxt.textContent = `Encoding ${tCur.toFixed(1)}s / ${tTot.toFixed(1)}s…`;
           },
         });
-        const fname = `reelwrap-${tpl.id}-${aspect.id.replace(':', 'x')}.${format.ext}`;
+        const actualExt = blob.type.includes('mp4') ? 'mp4' : 'webm';
+        const fname = `reelwrap-${tpl.id}-${aspect.id.replace(':', 'x')}.${actualExt}`;
+        const mb = (blob.size / (1024 * 1024)).toFixed(1);
         triggerDownload(blob, fname);
-        showToast(`Saved ${fname}`);
+        showToast(`Saved ${fname} (${mb} MB)`);
         close();
       } catch (err) {
         if (err?.name !== 'AbortError') {
