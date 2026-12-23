@@ -208,8 +208,8 @@ function toMonthLabel(dateObj) {
 
 /**
  * Parse one or more Google Maps Timeline JSON files:
- *  - Modern Android/iOS on-device export: semanticSegments (visit, activity, timelinePath)
- *  - Android rawSignals fallback (captures GPS pings even when semantic segmentation skipped a trip)
+ *  - iOS on-device export (location-history.json): bare top-level array of visit/activity/timelinePath entries
+ *  - Modern Android on-device export (Timeline.json): { semanticSegments, rawSignals }
  *  - Legacy Google Takeout Semantic Location History: timelineObjects
  *  - Legacy Takeout Records.json: locations
  */
@@ -218,6 +218,21 @@ export async function parseGoogleTimelineFiles(files) {
   const events = [];
   let detectedFormat = 'unknown';
   const counts = { activity: 0, visit: 0, path: 0, raw: 0 };
+  let parsedFiles = 0;
+  let invalidJsonFiles = 0;
+
+  const getPathPointTime = (ptObj, segStart) => {
+    const direct = safeDate(ptObj?.time);
+    if (direct) return direct;
+    const rawOffset = ptObj?.durationMinutesOffsetFromStartTime;
+    if (segStart && rawOffset !== undefined && rawOffset !== null && rawOffset !== '') {
+      const mins = Number(rawOffset);
+      if (Number.isFinite(mins)) {
+        return new Date(segStart.getTime() + mins * 60_000);
+      }
+    }
+    return null;
+  };
 
   for (const file of Array.from(files)) {
     const text = await file.text();
@@ -225,19 +240,42 @@ export async function parseGoogleTimelineFiles(files) {
     try {
       json = JSON.parse(text);
     } catch {
+      invalidJsonFiles++;
       continue;
     }
+    if (!json || typeof json !== 'object') {
+      invalidJsonFiles++;
+      continue;
+    }
+    parsedFiles++;
 
-    // Format A: Modern Android / iOS on-device export (semanticSegments + optional rawSignals)
-    if (Array.isArray(json.semanticSegments) || Array.isArray(json.rawSignals)) {
-      detectedFormat = 'On-Device Timeline';
+    // Format A: Modern Android ({ semanticSegments, rawSignals }) AND iOS (bare top-level array)
+    const isRootArray = Array.isArray(json);
+    const segments = isRootArray
+      ? json
+      : Array.isArray(json.semanticSegments)
+      ? json.semanticSegments
+      : null;
+    const rawSignals = !isRootArray && Array.isArray(json.rawSignals) ? json.rawSignals : null;
+
+    if (segments || rawSignals) {
+      const isIosArray =
+        isRootArray &&
+        (segments.length === 0 ||
+          segments.some((s) => s && (s.visit || s.activity || s.timelinePath || s.timelineMemory)));
+      if (isRootArray && !isIosArray) {
+        // Unrecognized JSON array (not a Timeline export)
+        continue;
+      }
+      detectedFormat = isRootArray ? 'iOS Timeline' : 'On-Device Timeline';
       const BUFFER_MS = 30 * 60 * 1000; // 30-minute overlap buffer
       const coveredActivityWindows = [];
       const coveredAnyWindows = [];
       const pendingPaths = [];
 
-      if (Array.isArray(json.semanticSegments)) {
-        for (const seg of json.semanticSegments) {
+      if (segments) {
+        for (const seg of segments) {
+          if (!seg || typeof seg !== 'object') continue;
           const start = safeDate(seg.startTime);
           const end = safeDate(seg.endTime);
           const refTime = start || end;
@@ -314,10 +352,12 @@ export async function parseGoogleTimelineFiles(files) {
 
       // Only add timelinePath points/moves that don't duplicate an existing activity segment
       for (const { seg, start, end, durHours } of pendingPaths) {
-        const pFirst = parseLatLng(seg.timelinePath[0]);
-        const pLast = parseLatLng(seg.timelinePath[seg.timelinePath.length - 1]);
-        const tFirst = safeDate(seg.timelinePath[0].time) || start;
-        const tLast = safeDate(seg.timelinePath[seg.timelinePath.length - 1].time) || end || tFirst;
+        const firstObj = seg.timelinePath[0];
+        const lastObj = seg.timelinePath[seg.timelinePath.length - 1];
+        const pFirst = parseLatLng(firstObj);
+        const pLast = parseLatLng(lastObj);
+        const tFirst = getPathPointTime(firstObj, start) || start;
+        const tLast = getPathPointTime(lastObj, start) || end || tFirst;
         const tFirstMs = tFirst ? tFirst.getTime() : null;
         const tLastMs = tLast ? tLast.getTime() : tFirstMs;
 
@@ -363,10 +403,10 @@ export async function parseGoogleTimelineFiles(files) {
       }
 
       // Only add rawSignals pings outside ALL semanticSegments windows (Airplane Mode / gap filler)
-      if (Array.isArray(json.rawSignals) && json.rawSignals.length > 0) {
-        const step = Math.max(1, Math.floor(json.rawSignals.length / 5000));
-        for (let i = 0; i < json.rawSignals.length; i += step) {
-          const sig = json.rawSignals[i];
+      if (rawSignals && rawSignals.length > 0) {
+        const step = Math.max(1, Math.floor(rawSignals.length / 5000));
+        for (let i = 0; i < rawSignals.length; i += step) {
+          const sig = rawSignals[i];
           const pos = sig.position;
           if (!pos) continue;
           const pt = parseLatLng(pos.LatLng || pos.latLng || pos);
@@ -470,6 +510,8 @@ export async function parseGoogleTimelineFiles(files) {
     years,
     yearCounts: Object.fromEntries(yearCounts),
     totalEvents: events.length,
+    parsedFiles,
+    invalidJsonFiles,
   };
 }
 

@@ -1696,8 +1696,8 @@ function renderModals() {
                 <summary>How to export your Timeline JSON (Android / iPhone)</summary>
                 <ul>
                   <li><strong>Android:</strong> Settings → Location → Location services → Timeline → <em>Export Timeline data</em></li>
-                  <li><strong>iPhone:</strong> Google Maps → Profile → Settings → Location & Privacy → <em>Export Timeline data</em></li>
-                  <li>Legacy Google Takeout monthly <code>2026_*.json</code> files and <code>Records.json</code> are also supported.</li>
+                  <li><strong>iPhone:</strong> Google Maps → Profile → Settings → Location & Privacy (or <em>Personal content</em>) → <em>Export Timeline data</em> → <em>Save to Files</em></li>
+                  <li>Supports Android <code>Timeline.json</code>, iPhone <code>location-history.json</code> (array format), and legacy Takeout files.</li>
                 </ul>
               </details>
             `
@@ -1706,21 +1706,21 @@ function renderModals() {
             `
             }
 
-            <div class="photo-dropzone" id="imp-dropzone">
+            <label class="photo-dropzone" id="imp-dropzone" for="imp-file-input">
               <strong style="font-size:12.5px;">${
                 im.loading
                   ? 'Reading files locally…'
                   : isTimeline
-                  ? 'Click or drop Timeline JSON file(s)'
-                  : 'Click or drop trip photos'
+                  ? 'Tap or drop Timeline JSON file(s)'
+                  : 'Tap or drop trip photos'
               }</strong>
               <p>${
                 isTimeline
-                  ? 'Supports Timeline.json, location-history.json, or multiple Takeout files'
+                  ? 'Supports Android Timeline.json, iPhone location-history.json, or Takeout files'
                   : 'Images stay strictly on your device'
               }</p>
-              <input type="file" id="imp-file-input" ${isTimeline ? 'accept=".json,application/json"' : 'accept="image/*,.heic,.heif"'} multiple class="hidden" />
-            </div>
+              <input type="file" id="imp-file-input" ${isTimeline ? '' : 'accept="image/*,.heic,.heif"'} multiple style="position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer;" />
+            </label>
 
             ${
               im.parsed
@@ -1819,7 +1819,15 @@ function renderModals() {
         else if (parsed.years.length > 0) im.year = String(parsed.years[0]);
         else im.year = 'all';
         im.previewLegs = buildLegsFromParsed(parsed, { year: im.year, minKm: im.minKm, maxLegs: 0 }).legs;
-        if (!im.previewLegs.length && !isTimeline && parsed.gpsFound === 0) {
+        if (isTimeline && parsed.totalEvents === 0) {
+          if (parsed.invalidJsonFiles > 0 && parsed.parsedFiles === 0) {
+            showToast('Not a valid JSON file — pick the exported .json (not a ZIP)');
+          } else if (parsed.format === 'unknown') {
+            showToast('Unrecognized JSON format — expected Google Maps Timeline export');
+          } else {
+            showToast('File loaded, but no visits or trips were found inside');
+          }
+        } else if (!im.previewLegs.length && !isTimeline && parsed.gpsFound === 0) {
           showToast('No GPS metadata found in those photos');
         }
       } catch (err) {
@@ -1832,8 +1840,11 @@ function renderModals() {
 
     const dz = document.getElementById('imp-dropzone');
     const fi = document.getElementById('imp-file-input');
-    dz.addEventListener('click', () => fi.click());
-    fi.addEventListener('change', (e) => handleFiles(e.target.files));
+    fi.addEventListener('change', (e) => {
+      const picked = e.target.files ? Array.from(e.target.files) : [];
+      fi.value = '';
+      handleFiles(picked);
+    });
     dz.addEventListener('dragover', (e) => {
       e.preventDefault();
       dz.classList.add('dragover');

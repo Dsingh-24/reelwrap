@@ -845,6 +845,8 @@ textarea {
 
 /* Montage Photo Grid */
 .photo-dropzone {
+  position: relative;
+  display: block;
   border: 1px dashed var(--border-strong);
   border-radius: var(--radius-sm);
   padding: 16px 12px;
